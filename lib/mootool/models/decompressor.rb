@@ -46,7 +46,7 @@ module MooTool
       # @param data [String, Models::Digest] The compressed data to decompress.
       # @param hint [Symbol, String, nil] A hint for how to parse the decompressed data.
       def initialize(data, hint = nil)
-        @hint = hint.to_sym
+        @hint = hint&.to_sym
         data = data.value if data.is_a? MooTool::Models::Digest
         @hash = data
         @data = data
@@ -57,6 +57,9 @@ module MooTool
           return
         end
         @value = case data[0..3]
+                 when 'pbze'
+                   @compression = :pbze
+                   AppleArchive.new(data).decompress
                  when COMPRESSION_LZFSE
                    @compression = :lzfse
                    LZFSE.lzfse_decompress(data)
@@ -74,9 +77,11 @@ module MooTool
                    data
                  end
 
-        parse_based_on_hint(@value, @hint)
-
         @decompressed_hash = @value
+        parse_based_on_hint(@value, @hint)
+      rescue AppleArchive::ParseError, TrustCache::ParseError, LZFSE::DecodeError => e
+        @value ||= data
+        @parsed = { error: e.message }
       end
 
       # Attempts to parse a public key point using various EC groups
@@ -98,9 +103,15 @@ module MooTool
       # @param hint [Symbol] The hint describing the data type.
       # @return [void]
       def parse_based_on_hint(value, hint)
-        @compression = :raw
+        if value.start_with?('AA01')
+          @parsed = { entries: AppleArchive.new(value).entries }
+          return
+        end
 
         case hint
+        when :trst, :rtsc, :gtcd
+          @parsed = TrustCache.parse(value)
+          return
         when :sePk
           @compression = :ecc_point
           @parsed = parse_point_any(value)
